@@ -1,10 +1,11 @@
 import os
 import io
+import time
 import streamlit as st
 from PIL import Image
 
 # ------------------------------
-# Folders
+# Folder Setup
 # ------------------------------
 UPLOAD_FOLDER = "uploads"
 OUTPUT_FOLDER = "compressed"
@@ -12,86 +13,99 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(OUTPUT_FOLDER, exist_ok=True)
 
 # ------------------------------
-# Helpers
+# Helper Functions
 # ------------------------------
 def human_size(size_bytes):
-    return f"{size_bytes/1024:.2f} KB"
+    """Convert bytes to KB string"""
+    return f"{size_bytes / 1024:.2f} KB"
 
-def compress_image(file_path, output_path, target_kb=None):
+def compress_image(file_path, output_path, target_kb=200):
+    """Compress image to a target size (in KB)"""
     img = Image.open(file_path)
-    
-    # Convert RGBA → RGB for JPEG
-    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+
+    # Convert RGBA → RGB because JPEG doesn't support alpha channel
+    if img.mode == "RGBA":
         img = img.convert("RGB")
-    
-    # Step 1: lossless
-    img.save(output_path, optimize=True)
-    new_size = os.path.getsize(output_path)
-    
-    # Step 2: lossy if target size set
-    if target_kb and new_size > target_kb*1024:
-        quality = 90
-        while quality >= 30 and new_size > target_kb*1024:
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=quality)
-            buf.seek(0)
-            with open(output_path, "wb") as f:
-                f.write(buf.read())
-            new_size = os.path.getsize(output_path)
-            quality -= 10
-    
-    return new_size
+
+    quality = 95
+    step = 5
+    buf = io.BytesIO()
+
+    # Iteratively reduce quality until target reached
+    while quality > 5:
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality, optimize=True)
+        size_kb = len(buf.getvalue()) / 1024
+        if size_kb <= target_kb:
+            break
+        quality -= step
+
+    with open(output_path, "wb") as f:
+        f.write(buf.getvalue())
+
+    return os.path.getsize(output_path)
+
+def get_image_resolution(img):
+    """Return image resolution"""
+    return img.size  # (width, height)
 
 # ------------------------------
 # Streamlit UI
 # ------------------------------
-st.set_page_config(page_title="Smart Image Compressor", layout="wide")
-st.title("🖼️ Smart Image Compressor with Resolution Check")
+st.set_page_config(page_title="Anoud Smart Image Compressor", layout="wide")
+st.title("🖼️ Anoud Smart Image Compressor")
 
-uploaded_file = st.file_uploader("Upload an image", type=["jpg","jpeg","png"])
+uploaded_file = st.file_uploader("📤 Upload an image", type=["jpg", "jpeg", "png"])
 
 if uploaded_file:
+    # Save original
     file_name = uploaded_file.name
-    temp_path = os.path.join(UPLOAD_FOLDER, file_name)
-
-    with open(temp_path, "wb") as f:
+    original_path = os.path.join(UPLOAD_FOLDER, file_name)
+    with open(original_path, "wb") as f:
         f.write(uploaded_file.getbuffer())
 
-    img = Image.open(temp_path)
-    width, height = img.size
-    st.write(f"🖼️ Resolution: {width} × {height}")
-    original_size = os.path.getsize(temp_path)
-    st.info(f"📄 Original size: {human_size(original_size)}")
+    img = Image.open(original_path)
+    width, height = get_image_resolution(img)
+    original_size = os.path.getsize(original_path)
+    st.info(f"📄 Original Size: {human_size(original_size)} | Resolution: {width}×{height}")
 
-    # Zoom slider
-    zoom = st.slider("Zoom preview", 0.1, 3.0, 1.0)
-    img_zoom = img.resize((int(width*zoom), int(height*zoom)))
-    st.image(img_zoom)
+    # Show uploaded image
+    st.image(img, caption="Original Image", use_container_width=True)
 
-    # Resolution-based compression suggestion
-    threshold_width, threshold_height = 1024, 768
-    if width < threshold_width or height < threshold_height:
-        st.success("✅ Resolution low → Not recommended to compress")
+    # Resolution check
+    if width * height < 800 * 600:
+        st.warning("⚠️ Low resolution image — compression not recommended.")
     else:
-        st.warning("⚠️ High resolution → Better to compress")
+        st.success("✅ High resolution image — compression is recommended.")
 
-    # Target size input
-    target_kb = st.number_input("Enter target size in KB (optional)", min_value=10, value=50)
+    # Threshold slider
+    target_kb = st.slider("🎯 Target Size (KB)", min_value=50, max_value=1000, value=300, step=10)
 
-    # Compress button
-    if st.button("🟢 Compress Now"):
-        output_path = os.path.join(OUTPUT_FOLDER, file_name)
-        final_size = compress_image(temp_path, output_path, target_kb=target_kb)
+    # Compress Button
+    if st.button("🚀 Compress"):
+        # Generate unique name each time (avoids caching)
+        timestamp = int(time.time())
+        output_path = os.path.join(OUTPUT_FOLDER, f"compressed_{timestamp}_{file_name}")
 
-        st.success("✅ Compression Done")
-        st.write(f"⚡ Final size: {human_size(final_size)}")
-        st.write(f"📉 Reduction: {(1 - final_size/original_size)*100:.1f}%")
+        final_size = compress_image(original_path, output_path, target_kb=target_kb)
+
+        st.success(f"✅ Compression Complete! {human_size(original_size)} → {human_size(final_size)}")
+
+        # Reload new compressed image
+        compressed_img = Image.open(output_path)
+
+        # Side-by-side comparison
+        col1, col2 = st.columns(2)
+        with col1:
+            st.image(original_path, caption="Original Image", use_container_width=True)
+        with col2:
+            st.image(compressed_img, caption="Compressed Image", use_container_width=True)
 
         # Download button
         with open(output_path, "rb") as f:
             st.download_button(
-                "⬇️ Download Compressed Image",
+                label="⬇️ Download Compressed Image",
                 data=f.read(),
-                file_name=file_name,
+                file_name=f"compressed_{file_name}",
                 mime="image/jpeg"
             )
